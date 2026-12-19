@@ -10,6 +10,7 @@ class TagDataStream {
   TagDataStream(const char *data, unsigned long len);
   bool          empty() const     { return pos == len; }
   bool          failed() const    { return error; }
+  void          fail()            { error = true; }
   unsigned long remaining() const { return pos <= len ? len - pos : 0; }
   bool          canRead(unsigned long count) const;
 

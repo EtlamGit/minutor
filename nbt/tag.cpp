@@ -13,6 +13,7 @@
 #define MAX_TAG_LONG_ARRAY  4096  // block_states and data
 #define MAX_TAG_LIST        4096  // palette or Entities, this limits number of Entities per Chunk !
 #define MAX_TAG_COMPOUND    4096  // limit elements in Tag_Compound
+#define MAX_RECURSION        512  // limit recursion depth, the same as Minecraft uses
 
 
 Tag::Tag() {
@@ -275,21 +276,40 @@ const QVariant Tag_String::getData() const {
 
 // Tag_List
 
-template <class T>
-static void setListData(QList<Tag *> *data, int len, TagDataStream *s) {
+template <class TagCreator>
+static void setListData(QList<Tag *> *data, int len, TagDataStream *s, TagCreator createTag) {
   if (len <= MAX_TAG_LIST) {
     data->reserve(len);
-    for (int i = 0; i < len; i++)
-      data->append(new T(s));
+    for (int i = 0; i < len && !s->failed(); i++) {
+      Tag *tag = createTag(s);
+      if (s->failed()) {
+        delete tag;
+        break;
+      }
+      data->append(tag);
+    }
   } else {
     for (int i = 0; i < len && !s->failed(); i++) {
-      // skip data by constructing a temporary Tag of corresponding type
-      T skipped(s);
+      // skip data by constructing a temporary Tag of corresponding type and deleting it right after
+      delete createTag(s);
     }
   }
 }
 
-Tag_List::Tag_List(TagDataStream *s) {
+template <class T>
+static void setListData(QList<Tag *> *data, int len, TagDataStream *s) {
+  setListData(data, len, s,
+    [](TagDataStream *stream) -> Tag * {
+      return new T(stream);
+    });
+}
+
+Tag_List::Tag_List(TagDataStream *s, int recursion) {
+  if (recursion >= MAX_RECURSION) {
+    s->fail();
+    return;
+  }
+
   quint8 type = s->r8();
   int len = s->r32();
   if (len == 0)  // empty list, type is invalid
@@ -305,8 +325,16 @@ Tag_List::Tag_List(TagDataStream *s) {
     case Tag::TAG_DOUBLE:     setListData<Tag_Double>(&data, len, s); break;
     case Tag::TAG_BYTE_ARRAY: setListData<Tag_Byte_Array>(&data, len, s); break;
     case Tag::TAG_STRING:     setListData<Tag_String>(&data, len, s); break;
-    case Tag::TAG_LIST:       setListData<Tag_List>(&data, len, s); break;
-    case Tag::TAG_COMPOUND:   setListData<Tag_Compound>(&data, len, s); break;
+    case Tag::TAG_LIST:
+      setListData(&data, len, s, [recursion](TagDataStream *stream) -> Tag * {
+        return new Tag_List(stream, recursion + 1);
+      });
+      break;
+    case Tag::TAG_COMPOUND:
+      setListData(&data, len, s, [recursion](TagDataStream *stream) -> Tag * {
+        return new Tag_Compound(stream, recursion + 1);
+      });
+      break;
     case Tag::TAG_INT_ARRAY:  setListData<Tag_Int_Array>(&data, len, s); break;
     case Tag::TAG_LONG_ARRAY: setListData<Tag_Long_Array>(&data, len, s); break;
     default: throw "Unknown type";
@@ -348,10 +376,15 @@ const QVariant Tag_List::getData() const {
 
 // Tag_Compound
 
-Tag_Compound::Tag_Compound(TagDataStream *s) {
+Tag_Compound::Tag_Compound(TagDataStream *s, int recursion) {
+  if (recursion >= MAX_RECURSION) {
+    s->fail();
+    return;
+  }
+
   quint32 count = 0;
   quint8  type;
-  while ((type = s->r8()) != TAG_END) { // parse until we reach TAG_END
+  while (!s->failed() && (type = s->r8()) != TAG_END) { // parse until we reach TAG_END
     quint16 len = s->r16();
     QString key = s->utf8(len);
     Tag *child;
@@ -364,11 +397,15 @@ Tag_Compound::Tag_Compound(TagDataStream *s) {
       case Tag::TAG_DOUBLE:     child = new Tag_Double(s); break;
       case Tag::TAG_BYTE_ARRAY: child = new Tag_Byte_Array(s); break;
       case Tag::TAG_STRING:     child = new Tag_String(s); break;
-      case Tag::TAG_LIST:       child = new Tag_List(s); break;
-      case Tag::TAG_COMPOUND:   child = new Tag_Compound(s); break;
+      case Tag::TAG_LIST:       child = new Tag_List(s, recursion + 1); break;
+      case Tag::TAG_COMPOUND:   child = new Tag_Compound(s, recursion + 1); break;
       case Tag::TAG_INT_ARRAY:  child = new Tag_Int_Array(s); break;
       case Tag::TAG_LONG_ARRAY: child = new Tag_Long_Array(s); break;
       default: throw "Unknown tag";
+    }
+    if (s->failed()) {
+      delete child;
+      break;
     }
     if (count < MAX_TAG_COMPOUND) {
       children.insert(key, child);

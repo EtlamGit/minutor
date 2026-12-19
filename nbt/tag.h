@@ -145,7 +145,7 @@ class Tag_String : public Tag {
 
 class Tag_List : public Tag {
  public:
-  explicit Tag_List(TagDataStream *s);
+  explicit Tag_List(TagDataStream *s, int recursion = 0);
   ~Tag_List();
 
   const Tag *    at(int index) const override;
@@ -158,7 +158,7 @@ class Tag_List : public Tag {
 
 class Tag_Compound : public Tag {
  public:
-  explicit Tag_Compound(TagDataStream *s);
+  explicit Tag_Compound(TagDataStream *s, int recursion = 0);
   ~Tag_Compound();
 
   bool           has(const QString key) const override;
